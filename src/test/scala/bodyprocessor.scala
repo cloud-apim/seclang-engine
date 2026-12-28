@@ -48,6 +48,69 @@ class SecLangBodyProcessorTest extends munit.FunSuite {
     }
   }
 
+  private def args(body: String, query: Map[String, List[String]] = Map.empty): Map[String, List[String]] =
+    post("application/json", body).copy(query = query).args
+
+  test("an array is read as its elements, each with its own fields") {
+    val waf = engine(argsRule)
+    Seq(
+      """[{"q":"attack"}]""",
+      """[{"id":1},{"id":2,"q":"attack"}]""",
+      """[[],[{"q":"ok"},[{"q":"attack"}]]]""",
+      """["text",{"q":"attack"}]"""
+    ).foreach { body =>
+      assertEquals(waf.evaluate(post("application/json", body)).disposition, blocked, body)
+      assertEquals(waf.evaluate(post("application/vnd.api+json", body)).disposition, blocked, body)
+    }
+    assertEquals(waf.evaluate(post("application/json", """[{"q":"ok"}]""")).disposition, Continue)
+    assertEquals(args("""[{"a":1,"b":{"c":[2]}},{"a":"x"}]"""), Map("a" -> List("1", "x"), "b" -> List("""{"c":[2]}""")))
+    assertEquals(args("[]"), Map.empty[String, List[String]])
+  }
+
+  test("a field of any type is an argument, and takes nothing from the others") {
+    val waf = engine(argsRule)
+    val body = """{"q":"attack","b":true,"n":1.5,"z":null,"o":{"b":false},"a":[true]}"""
+    val expected = Map("q" -> List("attack"), "b" -> List("true"), "n" -> List("1.5"), "z" -> List("null"), "o" -> List("""{"b":false}"""), "a" -> List("[true]"))
+    assertEquals(args(body), expected)
+    assertEquals(args(s"[$body]"), expected)
+    assertEquals(waf.evaluate(post("application/json", body)).disposition, blocked)
+    assertEquals(waf.evaluate(post("application/json", s"[$body]")).disposition, blocked)
+  }
+
+  test("a value with no name is called json") {
+    assertEquals(args("""["a",["b",1],true,{"q":"c"}]"""), Map("json" -> List("a", "b", "1", "true"), "q" -> List("c")))
+    assertEquals(args("\"a\""), Map("json" -> List("a")))
+  }
+
+  test("a field of the body does not take the place of the query parameter that has its name") {
+    val query = Map("q" -> List("attack"))
+    assertEquals(args("""{"q":"ok"}""", query), Map("q" -> List("attack", "ok")))
+    assertEquals(args("""[{"q":"ok"}]""", query), Map("q" -> List("attack", "ok")))
+    assertEquals(engine(argsRule).evaluate(post("application/json", """{"q":"ok"}""").copy(query = query)).disposition, blocked)
+  }
+
+  test("the elements of an array repeat a name without being the same parameter sent twice") {
+    // how CRS 921170 and 921180 tell that a parameter was sent several times
+    val waf = engine(
+      """
+        |SecRule ARGS_NAMES "@rx ." "id:1,phase:2,pass,nolog,setvar:'tx.paramcounter_%{MATCHED_VAR_NAME}=+1'"
+        |SecRule TX:/paramcounter_.*/ "@gt 1" "id:2,phase:2,deny,status:403,msg:'sent twice'"
+        |SecRuleEngine On
+        |""".stripMargin
+    )
+    val twice = Block(403, Some("sent twice"), Some(2))
+    assertEquals(waf.evaluate(post("application/json", """[{"q":1},{"q":2},{"q":3}]""")).disposition, Continue)
+    assertEquals(waf.evaluate(post("application/x-www-form-urlencoded", "q=1&q=2")).disposition, twice)
+    // PUT /items?id=1 with the id in the body
+    assertEquals(waf.evaluate(post("application/json", """{"q":1}""").copy(query = Map("q" -> List("2")))).disposition, Continue)
+    assertEquals(waf.evaluate(post("application/json", """{"q":1}""").copy(query = Map("q" -> List("1", "2")))).disposition, twice)
+  }
+
+  test("an array nested as deep as the parser reads is read to its end") {
+    val depth = 900
+    assertEquals(args("[" * depth + "\"a\"" + "]" * depth), Map("json" -> List("a")))
+  }
+
   test("a type that only looks like JSON is not read as JSON") {
     val waf = engine(argsRule)
     val read = Seq("text/plain", "application/csp-report", "application/x-amz-json-2.0", "application/xml+json-ish", "text/x-json").filter { ct =>

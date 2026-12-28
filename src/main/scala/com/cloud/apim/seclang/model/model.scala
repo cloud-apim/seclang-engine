@@ -1570,14 +1570,43 @@ object RequestContext {
       StructuredJson.pattern.matcher(mediaType).matches() || AwsJson.pattern.matcher(mediaType).matches()
   }
 
+  // by type and not with the extractors: they change from a version of play-json to the next, and the
+  // host brings its own
   def jsToStr(js: JsValue): List[String] = js match {
-    case JsString(s) => List(s)
+    case s: JsString => List(s.value)
     case JsNull => List("null")
-    case JsNumber(s) => List(s.toString())
-    case JsBoolean(s) => List(s.toString)
-    case o @ JsObject(_) => List(Json.stringify(o))
-    case a @ JsArray(_) => List(Json.stringify(a))
+    case n: JsNumber => List(n.value.toString())
+    case b: JsBoolean => List(b.value.toString)
+    case other => List(Json.stringify(other))
   }
+
+  /** The name of a value a JSON document gives no name to: one in an array, or the document itself. */
+  val UnnamedJsonArg = "json"
+
+  /**
+   * The arguments a JSON document gives: the fields of an object, by name.
+   *
+   * An array is read as its elements, so the fields of the objects of a batch have the names they
+   * have when one is sent alone, and a rule or an exclusion on a field holds for both.
+   */
+  def jsonArgs(document: JsValue): Map[String, List[String]] = {
+    val args = scala.collection.mutable.LinkedHashMap.empty[String, scala.collection.mutable.ListBuffer[String]]
+    def add(name: String, value: JsValue): Unit =
+      args.getOrElseUpdate(name, scala.collection.mutable.ListBuffer.empty[String]) ++= jsToStr(value)
+    // no recursion: the sender decides how deep it goes
+    var pending: List[JsValue] = List(document)
+    while (pending.nonEmpty) {
+      val current = pending.head
+      pending = pending.tail
+      current match {
+        case o: JsObject => o.value.foreach { case (name, value) => add(name, value) }
+        case a: JsArray  => pending = a.value.toList ::: pending
+        case value       => add(UnnamedJsonArg, value)
+      }
+    }
+    args.map { case (name, values) => (name, values.toList) }.toMap
+  }
+
   def deepMerge(m1: Map[String, List[String]], m2: Map[String, List[String]]): Map[String, List[String]] = {
     (m1.keySet ++ m2.keySet).iterator.map { k =>
       k -> (m1.getOrElse(k, Nil) ++ m2.getOrElse(k, Nil))
@@ -1664,8 +1693,9 @@ final case class RequestContext(
     }
   }
   //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  lazy val args: Map[String, List[String]] = {
-    (body match {
+  /** What the query gives, and the body when it is a form. */
+  private lazy val paramArgs: Map[String, List[String]] = {
+    body match {
       case Some(body) if isXwwwFormUrlEncoded => {
         val bodyArgs = FormUrlEncoded.parse(body.utf8String)
         RequestContext.deepMerge(query, bodyArgs)
@@ -1675,9 +1705,20 @@ final case class RequestContext(
         RequestContext.deepMerge(query, multipartArgs)
       }
       case _ => query
-    }) ++ (jsonBodyMap)
+    }
   }
+  /** The fields of a JSON body come with the parameters of the query, and never instead of them. */
+  lazy val args: Map[String, List[String]] =
+    if (jsonBodyMap.isEmpty) paramArgs else RequestContext.deepMerge(paramArgs, jsonBodyMap)
   lazy val flatArgs: List[String] = args.toList.flatMap(_._2)
+  /**
+   * The names of the arguments, as many times as each parameter was sent.
+   *
+   * A field of a JSON body counts once, whatever the number of elements of an array that have it: the
+   * rules that look for a parameter sent twice count these names.
+   */
+  lazy val argsNames: List[String] =
+    paramArgs.toList.flatMap { case (name, values) => values.map(_ => name) } ++ jsonBodyMap.keys.filterNot(paramArgs.contains)
   //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   lazy val contentType: Option[String] = {
     headers.getOne("Content-Type").orElse(headers.getOne("content-type"))
@@ -1737,14 +1778,11 @@ final case class RequestContext(
     }
   }
   lazy val jsonBodyMap: Map[String, List[String]] = {
-    if (body.isDefined && isJson) {
-      try {
-        val map: Map[String, JsValue] = jsonBody.flatMap(_.asOpt[Map[String, JsValue]]).getOrElse(Map.empty)
-        map.map { case (key, value) => (key, RequestContext.jsToStr(value)) }
-      } catch {
-        case t: Throwable => Map.empty
-      }
-    } else Map.empty
+    try {
+      jsonBody.map(RequestContext.jsonArgs).getOrElse(Map.empty)
+    } catch {
+      case t: Throwable => Map.empty
+    }
   }
   //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   lazy val isMultipartFormData: Boolean = effectiveBodyProcessor.contains("MULTIPART")
