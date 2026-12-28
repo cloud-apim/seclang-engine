@@ -8,5 +8,4 @@ if [ -d "test-data/coreruleset" ]; then
   git pull origin $BRANCH
 else
   git clone --depth=1 --branch $BRANCH https://github.com/coreruleset/coreruleset.git test-data/coreruleset
-  git checkout $BRANCH
 fi

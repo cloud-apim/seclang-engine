@@ -104,7 +104,7 @@ object EngineVariables {
             }
           case _ => Some(List.empty)
         }
-      case "ARGS_NAMES"                          => Some(nameMembers(col, ctx.args.flatMap { case (n, vs) => vs.map(_ => n) }))
+      case "ARGS_NAMES"                          => Some(nameMembers(col, ctx.argsNames))
       case "ARGS_GET_NAMES"                      => Some(nameMembers(col, ctx.query.flatMap { case (n, vs) => vs.map(_ => n) }))
       case "ARGS_POST_NAMES"                     =>
         ctx.body match {
@@ -176,7 +176,7 @@ object EngineVariables {
             }.flatten.toList
         }
       }
-      case "ARGS_NAMES" => ctx.args.flatMap { case (name, values) => values.map(_ => name) }.toList
+      case "ARGS_NAMES" => ctx.argsNames
       case "ARGS_COMBINED_SIZE" => List(ctx.flatArgs.map(_.length).sum.toString)
       case "TX" => {
         key match {
