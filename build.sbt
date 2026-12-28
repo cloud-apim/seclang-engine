@@ -68,6 +68,5 @@ lazy val root = (project in file("."))
     Compile / doc / scalacOptions ++= Seq(
       "-doc-title", "SecLang Engine",
       "-doc-version", version.value
-    ),
-    Test / javaOptions += "-Djol.magicFieldOffset=true"
+    )
   )

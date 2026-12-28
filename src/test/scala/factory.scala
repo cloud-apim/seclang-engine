@@ -199,6 +199,11 @@ class SecLangFactoryRemoveTest extends munit.FunSuite {
 }
 
 class SecLangFactorySizeTest extends munit.FunSuite {
+
+  // jol cannot measure a lambda without it, and it finds one when a socket is open at that time. sbt
+  // runs the tests in its own jvm, so a javaOptions in the build has no effect
+  System.setProperty("jol.magicFieldOffset", "true")
+
   test("factory size") {
     val crs = SecLangPreset.fromSource(
       name = "crs",
