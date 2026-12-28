@@ -382,11 +382,6 @@ class SecLangCRSTest extends munit.FunSuite {
     ("920230", 3), // weird double urlencoding issue that cant be solved botch ways
     ("921180", 2), // weird double urlencoding issue that cant be solved botch ways
     ("921180", 5), // weird double urlencoding issue that cant be solved botch ways
-    // long runs of spaces (4000 for the first, 12000 for the others), more than a minute each
-    ("932220", 17),
-    ("942360", 42),
-    ("942361", 10),
-    ("942362", 35),
   )
   private lazy val engine = CRSTestUtils.setupCRSEngine(testOnly.map(_._1.toInt))
   private val counter = new AtomicLong(0L)

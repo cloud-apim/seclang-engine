@@ -981,10 +981,12 @@ object Transformations {
         .replace("'", "")
         .replace("^", "")
 
+    // one space at most from here, so that the ones before a / are looked for once
     val noSpacesBeforeSlashOrParen =
       noEscapes
-        .replaceAll("""\s+(/)""", "$1")   // spaces before /
-        .replaceAll("""\s+(\()""", "$1")  // spaces before (
+        .replaceAll("""\s+""", " ")
+        .replace(" /", "/")   // spaces before /
+        .replace(" (", "(")   // spaces before (
 
     val commasSemicolonsToSpace =
       noSpacesBeforeSlashOrParen.replaceAll("""[;,]""", " ")

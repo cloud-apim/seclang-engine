@@ -59,6 +59,7 @@ lazy val root = (project in file("."))
       "com.github.blemale" %% "scaffeine" % "5.3.0",
       "org.apache.commons" % "commons-text" % "1.15.0",
       "com.idealista" % "tlsh" % "1.0.0",
+      "com.google.re2j" % "re2j" % "1.9",
       //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
       "com.fasterxml.jackson.dataformat" % "jackson-dataformat-yaml" % "2.22.2" % Test,
       "org.openjdk.jol"                  % "jol-core"                % "0.17"   % Test,
