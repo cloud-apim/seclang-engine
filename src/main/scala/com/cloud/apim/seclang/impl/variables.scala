@@ -64,6 +64,17 @@ object EngineVariables {
     selected.toList.flatMap { case (n, vs) => vs.map(v => (s"$col:$n", v)) }
   }
 
+  private def isPattern(key: String): Boolean = key.startsWith("/") && key.endsWith("/")
+
+  /** The `TX` variables whose name is found by a `/pattern/`. */
+  private def txMembers(key: String, state: RuntimeState): List[(String, String)] = {
+    // Convert glob-style wildcards to regex and make case-insensitive
+    val pattern = key.substring(1, key.length - 1).toLowerCase()
+      .replace("*", ".*") // Convert glob wildcard to regex
+    val r = RegexPool.regex(s"(?i)$pattern") // Case-insensitive
+    state.txMap.toList.filter { case (n, _) => r.findFirstIn(n).isDefined }
+  }
+
   /** A collection whose members are their own names: `ARGS_NAMES`, `REQUEST_HEADERS_NAMES`, … */
   private def nameMembers(col: String, names: Iterable[String]): List[(String, String)] =
     names.toList.map(n => (s"$col:$n", n))
@@ -114,6 +125,8 @@ object EngineVariables {
         }
       case "REQUEST_HEADERS_NAMES" | "RESPONSE_HEADERS_NAMES" => Some(nameMembers(col, ctx.headers.keySet))
       case "REQUEST_COOKIES_NAMES"               => Some(nameMembers(col, ctx.cookies.keySet))
+      // a pattern finds variables the rule does not name: each is reported under its own name
+      case "TX" if key.exists(isPattern)         => key.map(k => txMembers(k, state).map { case (n, v) => (s"$col:$n", v) })
       case "TX" | "ENV"                          =>
         // already key-addressed, so the declared name is the member name
         None
@@ -181,15 +194,7 @@ object EngineVariables {
       case "TX" => {
         key match {
           case None => List.empty
-          case Some(key) if key.startsWith("/") && key.endsWith("/") => {
-            // Convert glob-style wildcards to regex and make case-insensitive
-            val pattern = key.substring(1, key.length - 1).toLowerCase()
-              .replace("*", ".*") // Convert glob wildcard to regex
-            val r = RegexPool.regex(s"(?i)$pattern") // Case-insensitive
-            state.txMap.collect {
-              case (k, vs) if r.findFirstIn(k).isDefined => vs
-            }.toList
-          }
+          case Some(key) if isPattern(key) => txMembers(key, state).map(_._2)
           case Some(key) => state.txMap.get(key.toLowerCase()).toList
         }
       }
