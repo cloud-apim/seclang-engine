@@ -180,7 +180,86 @@ object ModSecurityPatternConverter {
     // These are ASCII and work the same way
     result = convertSingleByteEscapes(result)
 
-    result
+    convertUtf8Sequences(result)
+  }
+
+  // a byte from 0x80 to 0xBF, which only comes after another one in UTF-8
+  private val nextByte = """\\x(?:\{[89abAB][0-9a-fA-F]\}|[89abAB][0-9a-fA-F])"""
+  // the bytes of one character: a first byte, the next ones, and for the last a set of them if any.
+  // A quantifier after it is about the last byte alone, that a character cannot say.
+  private val utf8Sequence: JPattern = JPattern.compile(
+    """\\x\{?([c-fC-F][0-9a-fA-F])\}?""" +
+      s"((?:$nextByte){0,2})" +
+      s"($nextByte|\\[(?:$nextByte(?:-$nextByte)?)+\\])" +
+      """(?![*+?{])"""
+  )
+
+  /**
+   * A pattern can spell a character as its UTF-8 bytes, like \x{e2}\x80[\x98\x99] for the two
+   * typographic apostrophes. The values are characters here, so such a sequence matches the
+   * character too. It still matches the bytes, for a value that was read as one character per byte.
+   */
+  private def convertUtf8Sequences(pattern: String): String = {
+    if (hexEscapePattern.findAllMatchIn(pattern).forall(m => Integer.parseInt(m.group(1), 16) < 0xc2)) {
+      return pattern
+    }
+    val out = new StringBuilder(pattern.length + 32)
+    val sequence = utf8Sequence.matcher(pattern)
+    var classes = 0 // how many [ are open, a set of bytes is not a sequence of them
+    var i = 0
+    while (i < pattern.length) {
+      val c = pattern.charAt(i)
+      if (c == '\\') {
+        val character = if (classes == 0 && sequence.region(i, pattern.length).lookingAt()) {
+          utf8Characters(sequence.group(1), sequence.group(2), sequence.group(3))
+        } else None
+        character match {
+          case Some(chars) =>
+            out.append("(?:").append(sequence.group(0)).append('|').append(chars).append(')')
+            i = sequence.end()
+          case None =>
+            out.append(pattern.substring(i, math.min(i + 2, pattern.length)))
+            i += 2
+        }
+      } else {
+        val start = i
+        i += 1
+        if (c == '[') {
+          classes += 1
+          // a ] that comes first is one of the characters of the class
+          if (i < pattern.length && pattern.charAt(i) == '^') i += 1
+          if (i < pattern.length && pattern.charAt(i) == ']') i += 1
+        } else if (c == ']' && classes > 0) {
+          classes -= 1
+        }
+        out.append(pattern.substring(start, i))
+      }
+    }
+    out.toString()
+  }
+
+  // the class of the characters these bytes are the UTF-8 form of, none if they are not one
+  private def utf8Characters(first: String, middle: String, last: String): Option[String] = {
+    val lead = Integer.parseInt(first, 16)
+    val next = hexEscapePattern.findAllMatchIn(middle).map(m => Integer.parseInt(m.group(1), 16)).toList
+    val (size, smallest) =
+      if (lead >= 0xc2 && lead <= 0xdf) (2, 0x80)
+      else if (lead >= 0xe0 && lead <= 0xef) (3, 0x800)
+      else if (lead >= 0xf0 && lead <= 0xf4) (4, 0x10000)
+      else (0, 0)
+    if (size != next.size + 2) None
+    else {
+      val high = next.foldLeft(lead & (0xff >> (size + 1)))((acc, b) => (acc << 6) | (b & 0x3f)) << 6
+      val valid = high + 0x3f >= smallest && high <= Character.MAX_CODE_POINT && (high < 0xd800 || high > 0xdfff)
+      if (!valid) None
+      else {
+        val chars = hexEscapePattern.replaceAllIn(last, m => {
+          val code = high | (Integer.parseInt(m.group(1), 16) & 0x3f)
+          java.util.regex.Matcher.quoteReplacement(s"\\x{${Integer.toHexString(code)}}")
+        })
+        Some(chars)
+      }
+    }
   }
 
   private def convertSingleByteEscapes(pattern: String): String = {
@@ -1378,6 +1457,8 @@ object MsUrlDecode {
    * Rules for %uHHHH:
    * - If code in 0xFF01..0xFF5E (full-width ASCII), adjust low byte using high byte:
    *     resultByte = (low + 0x20)
+   * - If US-ASCII has a best fit for the character (see AsciiBestFit), use it:
+   *     %u2019 is an apostrophe, %u00ab is <
    * - Otherwise: keep only low byte and zero the high byte:
    *     resultByte = low
    *
@@ -1441,8 +1522,8 @@ object MsUrlDecode {
                 // full-width ASCII -> normalize
                 ((low + 0x20) & 0xff)
               } else {
-                // keep only low byte, zero high byte
-                low & 0xff
+                // best fit, or only the low byte and a zero high byte
+                AsciiBestFit.of(code).getOrElse(low & 0xff)
               }
 
             bytes.write(decodedByte)
