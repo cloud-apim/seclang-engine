@@ -3,7 +3,7 @@ package com.cloud.apim.seclang.test
 import com.cloud.apim.seclang.impl.engine.SecLangEngine
 import com.cloud.apim.seclang.impl.utils.{MsUrlDecode, StatusCodes}
 import com.cloud.apim.seclang.model.Disposition.{Block, Continue}
-import com.cloud.apim.seclang.model.{ByteString, CompiledItem, DefaultSecLangIntegration, Headers, NoLogSecLangIntegration, RequestContext, RuleChain, SecLangEngineConfig}
+import com.cloud.apim.seclang.model.{ByteString, CompiledItem, DefaultSecLangIntegration, Headers, MatchEvent, NoLogSecLangIntegration, RequestContext, RuleChain, SecLangEngineConfig}
 import com.cloud.apim.seclang.scaladsl.SecLang
 import play.api.libs.json._
 
@@ -16,6 +16,7 @@ import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration.Duration
+import scala.util.matching.Regex
 import scala.util.{Failure, Success, Try}
 
 object CRSTestUtils {
@@ -107,7 +108,7 @@ object CRSTestUtils {
         |  setvar:tx.max_num_args=255,\\
         |  setvar:tx.max_file_size=64100,\\
         |  setvar:tx.combined_file_sizes=65535,\\
-        |  setvar:tx.allowed_methods=GET HEAD POST OPTIONS CONNECT"
+        |  setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |OPTIONS| |CONNECT|'"
         |
         |# then include crs
         |${rules}
@@ -201,7 +202,31 @@ object CRSTestUtils {
     case a @ JsArray(_) => Json.stringify(a)
   }
 
-  def requestContext(_json: JsValue): RequestContext = {
+  // {{ "x" | repeat 3 }}, the only template function the requests of the CRS tests use
+  private val repeatTemplate = """\{\{\s*"([^"]*)"\s*\|\s*repeat\s+(\d+)\s*\}\}""".r
+
+  def expandTemplates(js: JsValue): JsValue = js match {
+    case s: JsString =>
+      JsString(repeatTemplate.replaceAllIn(s.value, m => Regex.quoteReplacement(m.group(1) * m.group(2).toInt)))
+    case o: JsObject => JsObject(o.fields.map { case (name, value) => (name, expandTemplates(value)) })
+    case a: JsArray  => JsArray(a.value.map(expandTemplates))
+    case other       => other
+  }
+
+  // a match as ModSecurity writes it in the error log of its server, one line per logdata: this is
+  // the format the `match_regex` of the CRS tests are written for, and ours is another one
+  private val logLine = """(?s)^.*?\[id "(\d+)"\]\[msg "(.*?)"\](?: (.*))?$""".r
+
+  def modSecurityLogs(event: MatchEvent): List[String] = event.logs.flatMap {
+    case logLine(id, msg, data) =>
+      Option(data).map(_.split("""\. (?=Matched Data: )""").toList).getOrElse(List("")).map { d =>
+        s"""Warning. [id "$id"] [msg "$msg"] [data "$d"]"""
+      }
+    case _ => List.empty
+  }
+
+  def requestContext(_input: JsValue): RequestContext = {
+    val _json = expandTemplates(_input)
     val json = (_json \ "encoded_request").asOpt[String] match {
       case None => _json
       case Some(encodedRaw) => {
@@ -491,7 +516,7 @@ class SecLangCRSTest extends munit.FunSuite {
             if ((!ok || !checked) && match_regex.isDefined) {
               checked = true
               val regex = match_regex.get.r
-              val logs = result.events.flatMap(_.logs)
+              val logs = result.events.flatMap(evt => evt.logs ++ CRSTestUtils.modSecurityLogs(evt))
               val msgs = result.events.flatMap(_.msg)
               val exists = logs.exists(log => regex.findFirstIn(log).isDefined) || msgs.exists(msg => regex.findFirstIn(msg).isDefined)
               if (!exists) {
@@ -505,7 +530,7 @@ class SecLangCRSTest extends munit.FunSuite {
             if ((!ok || !checked) && no_match_regex.isDefined) {
               checked = true
               val regex = no_match_regex.get.r
-              val logs = result.events.flatMap(_.logs)
+              val logs = result.events.flatMap(evt => evt.logs ++ CRSTestUtils.modSecurityLogs(evt))
               val msgs = result.events.flatMap(_.msg)
               val exists = !logs.exists(log => regex.findFirstIn(log).isDefined) && !msgs.exists(msg => regex.findFirstIn(msg).isDefined)
               if (!exists) {
@@ -823,8 +848,8 @@ class SecLangCRSTest extends munit.FunSuite {
     execTest("942100", "REQUEST-942-APPLICATION-ATTACK-SQLI/942100.yaml")
     execTest("942101", "REQUEST-942-APPLICATION-ATTACK-SQLI/942101.yaml")
     execTest("942120", "REQUEST-942-APPLICATION-ATTACK-SQLI/942120.yaml")
-    execTest("942130", "REQUEST-942-APPLICATION-ATTACK-SQLI/942130.yaml")
-    execTest("942131", "REQUEST-942-APPLICATION-ATTACK-SQLI/942131.yaml")
+    execTest("942133", "REQUEST-942-APPLICATION-ATTACK-SQLI/942133.yaml")
+    execTest("942134", "REQUEST-942-APPLICATION-ATTACK-SQLI/942134.yaml")
     execTest("942140", "REQUEST-942-APPLICATION-ATTACK-SQLI/942140.yaml")
     execTest("942150", "REQUEST-942-APPLICATION-ATTACK-SQLI/942150.yaml")
     execTest("942151", "REQUEST-942-APPLICATION-ATTACK-SQLI/942151.yaml")

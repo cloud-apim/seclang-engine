@@ -1,14 +1,13 @@
 package com.cloud.apim.seclang.impl.engine
 
 import com.cloud.apim.libinjection.LibInjection
-import com.cloud.apim.seclang.impl.utils.{ByteRangeValidator, EncodingHelper, IpMatch, RegexPool}
+import com.cloud.apim.seclang.impl.utils.{ByteRangeValidator, EncodingHelper, IpMatch, PatternSearch}
 import com.cloud.apim.seclang.model.{Operator, RuntimeState, SecLangIntegration}
 import com.idealista.tlsh.TLSH
 import com.idealista.tlsh.digests.DigestBuilder
 import play.api.libs.json.{JsArray, JsString, Json}
 
 import scala.util.Try
-import scala.util.matching.Regex
 
 object EngineOperators {
 
@@ -27,6 +26,26 @@ object EngineOperators {
     false
   }
 
+  /** Whether a pattern is found, with what it matched kept for the actions of the rule. */
+  private def matchPattern(ruleId: Int, value: String, state: RuntimeState, integration: SecLangIntegration)(search: => Iterable[List[String]]): Boolean = {
+    try {
+      val startNanos = System.nanoTime()
+      val matches = search
+      val elapsedMs = (System.nanoTime() - startNanos) / 1000000L
+      if (elapsedMs > 10000) {
+        integration.logError(s"rule ${ruleId} match took: ${elapsedMs} ms for value length of ${value.length}")
+      }
+      matches.foreach { groups =>
+        state.txMap.put("MATCHED_VAR".toLowerCase, groups.head)
+        state.txMap.put("MATCHED_VAR".toUpperCase, groups.head)
+        state.txMap.put("MATCHED_LIST", Json.stringify(JsArray(groups.tail.map(JsString(_)))))
+      }
+      matches.nonEmpty
+    } catch {
+      case _: Throwable => false
+    }
+  }
+
   def evalOperator(ruleId: Int, op: Operator, value: String, files: Map[String, String], state: RuntimeState, integration: SecLangIntegration): Boolean = op match {
     // https://github.com/owasp-modsecurity/ModSecurity/wiki/Reference-Manual-%28v3.x%29#user-content-Operators
     case Operator.Negated(oop)         => !evalOperator(ruleId, oop, value, files, state, integration)
@@ -34,34 +53,8 @@ object EngineOperators {
     case Operator.Contains(x)          => value.contains(state.evalTxExpressions(x))
     case Operator.Streq(x)             => value == state.evalTxExpressions(x)
     case Operator.Pm(xs)               => state.evalTxExpressions(xs).split(" ").exists(it => value.toLowerCase().contains(it.toLowerCase))
-    case Operator.Rx(pattern) => {
-      if ((ruleId == 932240 || ruleId == 941170) && value.length > (10*1024)) { // TODO: find a way to avoid that ?
-        return false
-      }
-      try {
-        val r: Regex = RegexPool.regex(state.evalTxExpressions(pattern))
-        val startNanos = System.nanoTime()
-        val rs = r.findFirstMatchIn(value)
-        val elapsedMs = (System.nanoTime() - startNanos) / 1000000L
-        if (elapsedMs > 10000) {
-          integration.logError("------------------------------------------------------------------------------------>")
-          integration.logError(s"rule ${ruleId} match took: ${elapsedMs} ms for value length of ${value.length}")
-          integration.logError("------------------------------------------------------------------------------------>")
-        }
-        rs.foreach { m =>
-          val str = m.group(0)
-          state.txMap.put("MATCHED_VAR".toLowerCase, str)
-          state.txMap.put("MATCHED_VAR".toUpperCase, str)
-          val list = JsArray((1 to m.groupCount).map { idx =>
-            JsString(m.group(idx))
-          })
-          state.txMap.put("MATCHED_LIST", Json.stringify(list))
-        }
-        rs.nonEmpty
-      } catch {
-        case _: Throwable => false
-      }
-    }
+    case Operator.Rx(pattern) =>
+      matchPattern(ruleId, value, state, integration)(PatternSearch.of(state.evalTxExpressions(pattern)).first(value))
     case Operator.BeginsWith(x) => value.startsWith(state.evalTxExpressions(x))
     case Operator.ContainsWord(x) => value.contains(state.evalTxExpressions(x).split(" ").filterNot(_.isEmpty).headOption.getOrElse(""))
     case Operator.EndsWith(x) => value.endsWith(state.evalTxExpressions(x))
@@ -131,34 +124,8 @@ object EngineOperators {
         }
       }
     }
-    case Operator.RxGlobal(pattern) => {
-      if ((ruleId == 932240 || ruleId == 941170) && value.length > (10*1024)) { // TODO: find a way to avoid that ?
-        return false
-      }
-      try {
-        val r: Regex = RegexPool.regex(state.evalTxExpressions(pattern))
-        val startNanos = System.nanoTime()
-        val rs = r.findAllMatchIn(value)
-        val elapsedMs = (System.nanoTime() - startNanos) / 1000000L
-        if (elapsedMs > 10000) {
-          integration.logError("------------------------------------------------------------------------------------>")
-          integration.logError(s"rule ${ruleId} match took: ${elapsedMs} ms for value length of ${value.length}")
-          integration.logError("------------------------------------------------------------------------------------>")
-        }
-        rs.foreach { m =>
-          val str = m.group(0)
-          state.txMap.put("MATCHED_VAR".toLowerCase, str)
-          state.txMap.put("MATCHED_VAR".toUpperCase, str)
-          val list = JsArray((1 to m.groupCount).map { idx =>
-            JsString(m.group(idx))
-          })
-          state.txMap.put("MATCHED_LIST", Json.stringify(list))
-        }
-        rs.nonEmpty
-      } catch {
-        case _: Throwable => false
-      }
-    }
+    case Operator.RxGlobal(pattern) =>
+      matchPattern(ruleId, value, state, integration)(PatternSearch.of(state.evalTxExpressions(pattern)).all(value))
     case Operator.GeoLookup(_) => {
       // the database is the host's: no answer, or a failing one, is simply not a match
       val location = try {

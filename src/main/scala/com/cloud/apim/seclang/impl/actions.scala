@@ -42,71 +42,34 @@ object EngineActions {
         state.uidRef.set(expr)
       }
       case Action.SetVar(rawExpr) => {
-        val expr = state.evalTxExpressions(rawExpr)
-        val isDelete = expr.startsWith("!")
-        val baseExpr = if (isDelete) expr.substring(1) else expr
-        // Normalize once: remove tx./TX. prefix and lowercase — but only over the variable name.
+        // The name, the operator and the value are the ones the rule is written with. They are told
+        // apart before the macros are expanded: what a request puts there can have a = or a =+ in it
+        val equal = rawExpr.indexOf('=')
+        val rawName = if (equal < 0) rawExpr else rawExpr.substring(0, equal)
+        val rawValue = if (equal < 0) "0" else rawExpr.substring(equal + 1)
+        val isDelete = rawName.startsWith("!")
+        // Remove the tx./TX. prefix and lowercase, but only the variable name.
         // Lowercasing the whole assignment also lowercased the value, so a rule storing
         // `%{MATCHED_VAR_NAME}` to read back in its logdata — which is how CRS reports what it
         // matched on — got `request_headers:referer` where it wrote `REQUEST_HEADERS:Referer`.
-        val normalized = baseExpr.indexOf('=') match {
-          case -1  => baseExpr.replace("tx.", "").replace("TX.", "").toLowerCase()
-          case idx =>
-            baseExpr.substring(0, idx).replace("tx.", "").replace("TX.", "").toLowerCase() + baseExpr.substring(idx)
+        val name = state.evalTxExpressions(if (isDelete) rawName.substring(1) else rawName)
+          .replace("tx.", "").replace("TX.", "").toLowerCase()
+
+        // ModSecurity syntax: setvar:'TX.var=+1' adds 1 to the variable, setvar:'TX.var=-1' subtracts it
+        def add(amount: String, sign: Int): Unit = {
+          try {
+            val incr = state.evalTxExpressions(amount).toInt
+            val value = state.txMap.get(name).map(v => state.evalTxExpressions(v)).map(_.toInt).getOrElse(0)
+            state.txMap.put(name, (value + sign * incr).toString)
+          } catch {
+            case _: Throwable => ()
+          }
         }
 
-        if (isDelete) {
-          state.txMap.remove(normalized)
-        } else if (expr.contains("+=")) {
-          val parts = normalized.split("=")
-          val name = parts(0)
-          try {
-            val incr = parts(1).toInt
-            val value = state.txMap.get(name).map(_.toInt).getOrElse(0)
-            state.txMap.put(name, (value + incr).toString)
-          } catch {
-            case _: Throwable => ()
-          }
-        } else if (expr.contains("-=")) {
-          val parts = normalized.split("=")
-          val name = parts(0)
-          try {
-            val decr = parts(1).toInt
-            val value = state.txMap.get(name).map(_.toInt).getOrElse(0)
-            state.txMap.put(name, (value - decr).toString)
-          } catch {
-            case _: Throwable => ()
-          }
-        } else if (expr.contains("=+")) {
-          // ModSecurity syntax: setvar:'TX.var=+1' means add 1 to the variable
-          val parts = normalized.split("=\\+")
-          val name = parts(0)
-          try {
-            val incr = parts(1).toInt
-            val value = state.txMap.get(name).map(v => state.evalTxExpressions(v)).map(_.toInt).getOrElse(0)
-            state.txMap.put(name, (value + incr).toString)
-          } catch {
-            case _: Throwable => ()
-          }
-        } else if (expr.contains("=-")) {
-          // ModSecurity syntax: setvar:'TX.var=-1' means subtract 1 from the variable
-          val parts = normalized.split("=-")
-          val name = parts(0)
-          try {
-            val decr = parts(1).toInt
-            val value = state.txMap.get(name).map(_.toInt).getOrElse(0)
-            state.txMap.put(name, (value - decr).toString)
-          } catch {
-            case _: Throwable => ()
-          }
-        } else if (expr.contains("=")) {
-          val parts = normalized.split("=", 2) // Only split on first '=' to preserve '=' in value
-          val name = parts(0)
-          val value = parts(1)
-          state.txMap.put(name, value)
-        } else {
-          state.txMap.put(normalized, "0")
-        }
+        if (isDelete) state.txMap.remove(name)
+        else if (rawValue.startsWith("+")) add(rawValue.substring(1), 1)
+        else if (rawValue.startsWith("-")) add(rawValue.substring(1), -1)
+        else state.txMap.put(name, state.evalTxExpressions(rawValue))
       }
       // the host owns audit logging: these run on real traffic (CRS 905100 and 905110), so they are
       // said at debug level rather than printed for every request

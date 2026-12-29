@@ -1169,8 +1169,9 @@ DOT
 	: '.'
 	;
 
+// also what comes after a macro in a name, as in tx.pair_%{tx.counter}_%{tx.1}
 COLLECTION_ELEMENT
-    : (LETTER | DIGIT) (LETTER | DIGIT | '_' | '-')*
+    : (LETTER | DIGIT | '_' | '-')+
     ;
 
 COLLECTION_WITH_MACRO
