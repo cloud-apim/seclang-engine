@@ -60,7 +60,7 @@ object EngineTransformations {
       case (v, "compressWhitespace") => v.replaceAll("\\s+", " ")
       case (v, "hexDecode") => try java.util.HexFormat.of().parseHex(v).mkString catch { case _: Throwable => v }
       case (v, "hexEncode") => try java.util.HexFormat.of().formatHex(v.getBytes(StandardCharsets.UTF_8)).toLowerCase catch { case _: Throwable => v }
-      case (v, "length") => v.length.toString
+      case (v, "length") => v.getBytes(StandardCharsets.UTF_8).length.toString // in bytes, not in characters
       case (v, "md5") => try java.security.MessageDigest.getInstance("MD5").digest(v.getBytes(StandardCharsets.UTF_8)).map("%02x".format(_)).mkString catch { case _: Throwable => v }
       case (v, "none") => v
       case (v, "normalisePath") => v.split("/").filterNot(_.isEmpty).mkString("/")
