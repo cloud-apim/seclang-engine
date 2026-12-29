@@ -55,7 +55,7 @@ lazy val root = (project in file("."))
       "com.comcast" %% "ip4s-core" % "3.8.0",
       "org.antlr" % "antlr4" % "4.13.2",
       "org.playframework" %% "play-json" % "3.0.6",
-      "com.cloud-apim" % "libinjection-jvm" % "1.2.0",
+      "com.cloud-apim" % "libinjection-jvm" % "1.3.0",
       "com.github.blemale" %% "scaffeine" % "5.3.0",
       "org.apache.commons" % "commons-text" % "1.15.0",
       "com.idealista" % "tlsh" % "1.0.0",
